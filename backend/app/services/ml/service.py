@@ -10,14 +10,12 @@ Coordinates all ML models:
 Results are cached in Redis for 1 hour (or until data refresh).
 """
 
-import numpy as np
-import pandas as pd
-import json
 from datetime import datetime
 
 import structlog
 
 from app.config import get_settings
+from app.services.returns import log_returns
 from app.services.risk_engine.service import load_prices
 from app.services.ml.garch import fit_and_forecast
 from app.services.ml.hmm import fit_hmm, get_regime_summary
@@ -45,7 +43,7 @@ async def run_all_models() -> dict:
         return {"error": "No price data available"}
 
     # Compute log returns
-    returns = np.log(prices / prices.shift(1)).dropna()
+    returns = log_returns(prices)
     tickers = settings.ticker_list
 
     results = {
@@ -108,7 +106,7 @@ async def get_garch_forecasts() -> dict:
     if prices.empty:
         return {}
 
-    returns = np.log(prices / prices.shift(1)).dropna()
+    returns = log_returns(prices)
     settings = get_settings()
 
     forecasts = {}
@@ -125,7 +123,7 @@ async def get_regime_detection() -> dict:
     if prices.empty:
         return {}
 
-    returns = np.log(prices / prices.shift(1)).dropna()
+    returns = log_returns(prices)
     settings = get_settings()
 
     hmm_results = {}
@@ -146,7 +144,7 @@ async def get_anomaly_detection() -> dict:
     if prices.empty:
         return {}
 
-    returns = np.log(prices / prices.shift(1)).dropna()
+    returns = log_returns(prices)
     settings = get_settings()
 
     anomalies = {}

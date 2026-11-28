@@ -4,7 +4,9 @@ Risk metrics computation module.
 Pure functions that take pandas Series/DataFrames of returns
 and produce risk metrics. No database or I/O — just math.
 
-All returns are expected as simple (arithmetic) returns: (P1 - P0) / P0
+All returns are expected as simple (arithmetic) returns: (P1 - P0) / P0,
+produced by app.services.returns.simple_returns. (ML code uses log returns;
+convert only via app.services.returns.)
 Annualization uses 252 trading days.
 """
 

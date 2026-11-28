@@ -165,6 +165,7 @@ npm run dev
 | `GET` | `/api/risk/correlation` | 3×3 correlation matrix |
 | `GET` | `/api/risk/contribution` | Per-asset risk contribution |
 | `GET` | `/api/risk/series` | Rolling time series for charting |
+| `GET` | `/api/risk/backtest?window=252` | Out-of-sample VaR backtest (Kupiec POF, Christoffersen) per asset + portfolio |
 
 ### Portfolio
 | Method | Endpoint | Description |
@@ -317,8 +318,69 @@ Risk-Monitoring-Dashboard/
 | Model | Library | What It Does | Key Output |
 |-------|---------|-------------|------------|
 | **GARCH(1,1)** | `arch` | Volatility forecasting with Student-t errors | 10-day annualised vol forecast, α/β/persistence params |
-| **Gaussian HMM** | `hmmlearn` | 3-state regime detection via Viterbi decoding | Current regime (Calm/Normal/Stressed), transition matrix |
+| **Gaussian HMM** | `hmmlearn` | 3-state regime detection. "Current regime" = filtered probabilities (forward algorithm, no look-ahead); the historical regime series is Viterbi, in-sample labelling only | Current regime + probabilities, transition matrix |
 | **Isolation Forest** | `scikit-learn` | Anomaly detection on 5 return features | Anomaly scores, severity classification, recent events |
+
+### Return conventions
+
+All price-to-return conversion lives in `backend/app/services/returns.py`. The
+risk engine (VaR, CVaR, Sharpe, Sortino, beta, portfolio aggregation) uses
+**simple returns**, because portfolio returns are weighted sums of asset
+returns. GARCH, HMM and anomaly detection use **log returns**. Do not call
+`pct_change()` or `np.log()` inline; use that module.
+
+### VaR backtest
+
+`backend/app/services/risk_engine/backtest.py` runs a rolling, out-of-sample
+test of the historical-simulation VaR: the VaR for day *t* uses only the
+preceding 252 returns, and a day with a loss larger than the VaR is an
+exception. It reports the exception rate, the Kupiec proportion-of-failures
+test, the Christoffersen independence test and the combined conditional
+coverage test (95% and 99%), served at `GET /api/risk/backtest`. The backtest
+is computed on request and is not stored in the database.
+
+---
+
+## Tests and CI
+
+```bash
+cd backend
+uv venv && uv pip install -r requirements.txt pytest
+.venv/bin/pytest
+```
+
+The unit tests (`backend/tests`) use deterministic synthetic data and known
+answers where they exist (VaR/CVaR on a linear grid, drawdown, Sharpe/Sortino
+formulas, Kupiec closed-form cases, a simulated GARCH(1,1), a two-regime HMM
+sample). They do not touch the database or yfinance. GitHub Actions runs them
+on every push and pull request (`.github/workflows/ci.yml`). The repo has no
+ruff configuration, so there is no lint step on the backend.
+
+---
+
+## Limitations
+
+- **In-sample parameter fitting.** The HMM and GARCH parameters are estimated
+  on the full available history. The "current regime" is filtered (no
+  look-ahead in the state inference), but the model itself has seen the whole
+  sample. The regime history chart uses Viterbi decoding, which does use future
+  observations; treat it as a descriptive label, not a signal that was
+  available in real time.
+- **Regimes are not validated as predictive.** There is no out-of-sample test
+  that the HMM regimes improve risk forecasts or decisions.
+- **GARCH uses a zero conditional mean.** This is a modelling assumption for
+  daily returns, not a de-meaning step.
+- **Historical-simulation VaR** assumes the last 252 days are representative.
+  The backtest tells you how well that held on the data in the database; a
+  pass is not a guarantee, and with few exceptions (especially at 99%) the
+  tests have low power.
+- **End-of-day data only**, from yfinance, for 3 assets and one EUR-denominated
+  portfolio. Data quality is whatever yfinance provides.
+- **Stress tests** replay four historical windows; they are not a forecast.
+- **No tests for the API layer, database code or the frontend** yet; only the
+  analytics modules are unit tested.
+- Architecture notes and the original plan are in `docs/ARCHITECTURE.md`; they
+  were written as a plan and may not match the code in every detail.
 
 ---
 

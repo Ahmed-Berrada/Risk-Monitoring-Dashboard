@@ -57,7 +57,11 @@ def fit_garch(
             p=p,
             q=q,
             dist=dist,
-            mean="Zero",  # risk metrics already de-meaned
+            # Zero conditional mean is a modelling ASSUMPTION, not a de-meaning
+            # step: the input series is not de-meaned in code. For daily
+            # returns the mean is small relative to volatility, so we only
+            # model the variance process. Inputs must be LOG returns (see
+            # app/services/returns.py).
             rescale=False,
         )
         result = model.fit(disp="off", show_warning=False)
