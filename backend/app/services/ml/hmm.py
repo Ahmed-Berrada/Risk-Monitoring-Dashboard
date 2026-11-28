@@ -22,6 +22,9 @@ import numpy as np
 import pandas as pd
 from hmmlearn.hmm import GaussianHMM
 
+from scipy.special import logsumexp
+from scipy.stats import multivariate_normal
+
 import structlog
 
 logger = structlog.get_logger(__name__)
@@ -33,6 +36,39 @@ REGIME_DISPLAY = {
     "medium_vol": "Normal",
     "high_vol": "Stressed",
 }
+
+
+def filtered_state_probs(model: GaussianHMM, X: np.ndarray) -> np.ndarray:
+    """
+    Filtered state probabilities P(state_t | x_1..x_t) via the forward algorithm.
+
+    Unlike Viterbi decoding or predict_proba (forward-backward smoothing), the
+    probability at time t only uses observations up to and including t, so there
+    is no look-ahead in the state inference. Note the model PARAMETERS are still
+    estimated on the full sample (see Limitations in the README).
+
+    Returns an array of shape (T, n_components); rows sum to 1. State ids are
+    the model's raw ids (not volatility-sorted).
+    """
+    n = model.n_components
+    T = X.shape[0]
+    log_b = np.column_stack([
+        multivariate_normal(
+            mean=model.means_[k], cov=model.covars_[k], allow_singular=True
+        ).logpdf(X)
+        for k in range(n)
+    ]).reshape(T, n)
+    log_pi = np.log(np.clip(model.startprob_, 1e-300, None))
+    log_A = np.log(np.clip(model.transmat_, 1e-300, None))
+
+    log_alpha = np.empty((T, n))
+    log_alpha[0] = log_pi + log_b[0]
+    log_alpha[0] -= logsumexp(log_alpha[0])
+    for t in range(1, T):
+        pred = logsumexp(log_alpha[t - 1][:, None] + log_A, axis=0)
+        log_alpha[t] = pred + log_b[t]
+        log_alpha[t] -= logsumexp(log_alpha[t])
+    return np.exp(log_alpha)
 
 
 def fit_hmm(
@@ -74,8 +110,12 @@ def fit_hmm(
         )
         model.fit(X)
 
-        # Decode most likely state sequence (Viterbi algorithm)
+        # Viterbi: most likely state path given the WHOLE sample. In-sample,
+        # historical labelling only (uses future data); never use for "now".
         hidden_states = model.predict(X)
+
+        # Filtered probabilities (forward algorithm, no look-ahead) for "now".
+        filtered_raw = filtered_state_probs(model, X)
 
         # Sort regimes by their mean absolute return (volatility proxy)
         state_vols = []
@@ -88,8 +128,11 @@ def fit_hmm(
         state_map = {old: new for new, old in enumerate(sorted_order)}
         mapped_states = np.array([state_map[s] for s in hidden_states])
 
-        # Current regime (latest observation)
-        current_regime_idx = int(mapped_states[-1])
+        # Current regime = most probable state under the FILTERED distribution
+        # at the last observation (no look-ahead), in volatility-sorted order.
+        filtered = filtered_raw[:, sorted_order]
+        current_probs = filtered[-1]
+        current_regime_idx = int(np.argmax(current_probs))
         current_regime = REGIME_LABELS[current_regime_idx] if current_regime_idx < len(REGIME_LABELS) else f"regime_{current_regime_idx}"
 
         # Transition matrix (reordered)
@@ -111,10 +154,15 @@ def fit_hmm(
             })
 
         # Regime time series for plotting
+        # NOTE: `regimes`/`labels` are Viterbi, in-sample historical labelling
+        # (look-ahead). `filtered_labels` are the no-look-ahead equivalent.
+        filtered_states = filtered.argmax(axis=1)
         regime_series = {
+            "method": "viterbi_in_sample",
             "dates": [d.strftime("%Y-%m-%d") for d in clean.index],
             "regimes": [int(s) for s in mapped_states],
             "labels": [REGIME_LABELS[s] if s < len(REGIME_LABELS) else f"regime_{s}" for s in mapped_states],
+            "filtered_labels": [REGIME_LABELS[s] if s < len(REGIME_LABELS) else f"regime_{s}" for s in filtered_states],
         }
 
         # Transition probabilities
@@ -129,6 +177,11 @@ def fit_hmm(
         return {
             "current_regime": current_regime,
             "current_regime_display": REGIME_DISPLAY.get(current_regime, current_regime),
+            "current_regime_method": "filtered_forward",
+            "current_regime_probabilities": {
+                (REGIME_LABELS[i] if i < len(REGIME_LABELS) else f"regime_{i}"): round(float(current_probs[i]), 4)
+                for i in range(n_regimes)
+            },
             "regime_stats": regime_stats,
             "transitions": transitions,
             "regime_series": regime_series,
