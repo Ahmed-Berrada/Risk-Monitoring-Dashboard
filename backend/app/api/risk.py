@@ -8,7 +8,11 @@ correlation matrix, and risk contribution.
 from fastapi import APIRouter, Query, HTTPException
 from pydantic import BaseModel
 
-from app.services.risk_engine.service import compute_all_metrics, compute_rolling_series
+from app.services.risk_engine.service import (
+    compute_all_metrics,
+    compute_rolling_series,
+    compute_var_backtest,
+)
 from app.services.risk_engine.metrics import correlation_matrix as compute_corr
 from app.database import async_session
 from sqlalchemy import text
@@ -197,4 +201,16 @@ async def get_rolling_series():
     data = await compute_rolling_series()
     if not data:
         raise HTTPException(status_code=404, detail="No data available for series computation")
+    return data
+
+
+@router.get("/backtest")
+async def get_var_backtest(window: int = Query(252, ge=60, le=1000)):
+    """
+    Out-of-sample VaR backtest (rolling historical VaR, Kupiec POF and
+    Christoffersen independence tests) per asset and for the portfolio.
+    """
+    data = await compute_var_backtest(window)
+    if not data:
+        raise HTTPException(status_code=404, detail="No data available for backtest")
     return data

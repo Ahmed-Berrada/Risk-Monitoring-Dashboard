@@ -38,6 +38,8 @@ from app.services.risk_engine.metrics import (
     rolling_correlation,
 )
 
+from app.services.returns import simple_returns
+
 logger = structlog.get_logger(__name__)
 
 # ── Data Loading ─────────────────────────────────────────────────────────────
@@ -186,7 +188,7 @@ async def compute_all_metrics() -> dict:
     )
 
     # Compute returns
-    returns = prices.pct_change().dropna()
+    returns = simple_returns(prices)
     if returns.empty:
         return {"status": "error", "reason": "Not enough data for returns"}
 
@@ -349,7 +351,7 @@ async def compute_rolling_series() -> dict:
         return {}
 
     weights = await load_weights()
-    returns = prices.pct_change().dropna()
+    returns = simple_returns(prices)
 
     result = {}
 
@@ -426,3 +428,28 @@ async def compute_rolling_series() -> dict:
     result["correlations"] = correlations
 
     return result
+
+
+async def compute_var_backtest(window: int = 252) -> dict:
+    """
+    Out-of-sample rolling VaR backtest (Kupiec POF + Christoffersen) per asset
+    and for the weighted portfolio, at 95% and 99%. Not stored; API only.
+    """
+    from app.services.risk_engine.backtest import backtest_var
+
+    prices = await load_prices()
+    if prices.empty:
+        return {}
+    weights = await load_weights()
+    returns = simple_returns(prices)
+
+    series = {t: returns[t] for t in returns.columns}
+    if weights and set(weights).issubset(returns.columns):
+        series["PORTFOLIO"] = portfolio_returns(returns, weights)
+
+    return {
+        name: {
+            f"var_{int(c * 100)}": backtest_var(r, c, window) for c in (0.95, 0.99)
+        }
+        for name, r in series.items()
+    }
